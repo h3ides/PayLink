@@ -607,7 +607,10 @@ payButton.addEventListener("click", async () => {
         const apiBaseUrl =
             (import.meta.env.VITE_API_BASE_URL?.trim() || "")
                 .replace(/\/+$/, "");
-        const response = await fetch("/api/settle", {
+        const settleUrl = apiBaseUrl
+            ? `${apiBaseUrl}/api/settle`
+            : "/api/settle";
+        const response = await fetch(settleUrl, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
