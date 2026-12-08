@@ -1,9 +1,7 @@
 
 import { defineConfig, loadEnv } from "vite";
 
-
-
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
     const env = loadEnv(mode, "..", "");
 
     function required(name: string): string {
@@ -15,8 +13,6 @@ export default defineConfig(({ mode }) => {
 
         return value;
     }
-
-    const proxyTarget = required("API_PROXY_TARGET");
 
     return {
         define: {
@@ -33,27 +29,26 @@ export default defineConfig(({ mode }) => {
             "import.meta.env.VITE_EXPLORER_TX_BASE_URL":
                 JSON.stringify(required("EXPLORER_TX_BASE_URL")),
             "import.meta.env.VITE_NETWORK_NAME":
-                JSON.stringify(required("NETWORK_NAME")),  
+                JSON.stringify(required("NETWORK_NAME")),
             "import.meta.env.VITE_TOKEN_NAME":
                 JSON.stringify(env.TOKEN_NAME?.trim() || "Payment token"),
             "import.meta.env.VITE_TOKEN_SYMBOL":
                 JSON.stringify(env.TOKEN_SYMBOL?.trim() || "TOKEN"),
             "import.meta.env.VITE_TOKEN_DECIMALS":
-                JSON.stringify(env.TOKEN_DECIMALS?.trim() || "18"),  
+                JSON.stringify(env.TOKEN_DECIMALS?.trim() || "18"),
             "import.meta.env.VITE_API_BASE_URL":
-                JSON.stringify(env.VITE_API_BASE_URL?.trim() || ""),               
-
-
+                JSON.stringify(env.VITE_API_BASE_URL?.trim() || ""),
         },
 
-        server: {
-            proxy: {
-                "/api": {
-                    target: proxyTarget,
-                    changeOrigin: false,
+        ...(command === "serve" && {
+            server: {
+                proxy: {
+                    "/api": {
+                        target: required("API_PROXY_TARGET"),
+                        changeOrigin: false,
+                    },
                 },
             },
-        },
+        }),
     };
 });
-
