@@ -129,7 +129,7 @@ app.innerHTML = `
                 PayLink
             </span>
 
-            <span>${import.meta.env.VITE_NETWORK_NAME} · Demonstration application</span>
+            <span>Built on Aevum</span>
         </footer>
     </div>
 `;
