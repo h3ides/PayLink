@@ -3,7 +3,9 @@ import {
     Contract,
     JsonRpcProvider,
     formatUnits,
+    getAddress,
     hexlify,
+    isAddress,
     keccak256,
     parseUnits,
     randomBytes,
@@ -17,7 +19,7 @@ import {
 } from "../src/wallet.js";
 import { createInvoice,cancelInvoice } from "../src/invoiceWriter.js";
 import { getInvoice, InvoiceStatus } from "../src/invoice.js";
-import { getMerchantInvoices } from "../src/invoiceHistory.js";
+import type { InvoiceHistoryItem } from "../src/invoiceHistory.js";
 import { loadTokenMetadata } from "../src/tokenMetadata.js";
 
 const config = createPublicConfig({
@@ -127,6 +129,7 @@ app.innerHTML = `
                             <th>Expires</th>
                             <th>Status</th>
                             <th>Payment Link</th>
+                            <th>Recipients / Sent to</th>
                             <th>Transaction</th>
                             <th>Actions</th>
                         </tr>
@@ -135,6 +138,38 @@ app.innerHTML = `
                 </table>
             </div>
         </section>
+
+        <dialog id="send-invoice-dialog">
+            <h2>Send invoice</h2>
+
+            <p id="send-invoice-id"></p>
+            <p id="send-invoice-amount"></p>
+
+            <form id="send-invoice-form">
+                <label for="recipient-wallet">
+                    Customer wallet address
+                </label>
+
+                <input
+                    id="recipient-wallet"
+                    type="text"
+                    placeholder="0x..."
+                    required
+                    autocomplete="off"
+                />
+
+                <p id="send-invoice-status"></p>
+
+                <button id="send-invoice-submit" type="submit">
+                    Send invoice
+                </button>
+
+                <button id="send-invoice-close" type="button">
+                    Close
+                </button>
+            </form>
+        </dialog>
+
         <p><a href="/">Back to PayLink home</a></p>
     </main>
 `;
@@ -194,6 +229,46 @@ const historyBody =
         "#invoice-history-body",
     )!;
 
+const sendInvoiceDialog =
+    document.querySelector<HTMLDialogElement>(
+        "#send-invoice-dialog",
+    )!;
+
+const sendInvoiceForm =
+    document.querySelector<HTMLFormElement>(
+        "#send-invoice-form",
+    )!;
+
+const sendInvoiceId =
+    document.querySelector<HTMLParagraphElement>(
+        "#send-invoice-id",
+    )!;
+
+const sendInvoiceAmount =
+    document.querySelector<HTMLParagraphElement>(
+        "#send-invoice-amount",
+    )!;
+
+const recipientWalletInput =
+    document.querySelector<HTMLInputElement>(
+        "#recipient-wallet",
+    )!;
+
+const sendInvoiceStatus =
+    document.querySelector<HTMLParagraphElement>(
+        "#send-invoice-status",
+    )!;
+
+const sendInvoiceSubmit =
+    document.querySelector<HTMLButtonElement>(
+        "#send-invoice-submit",
+    )!;
+
+const sendInvoiceClose =
+    document.querySelector<HTMLButtonElement>(
+        "#send-invoice-close",
+    )!;
+
 const ERC20_ABI = [
     "function decimals() view returns (uint8)",
 ];
@@ -205,6 +280,12 @@ let tokenDecimals: number | undefined;
 let tokenSymbol = config.tokenSymbol;
 let tokenName = config.tokenName;
 
+let selectedInvoiceForDelivery:
+    | {
+        invoiceId: string;
+        description: string;
+    }
+    | undefined;
 
 let unsubscribe: (() => void) | undefined;
 
@@ -253,6 +334,9 @@ type InvoiceMetadata = {
     description: string;
     customerUrl: string;
 };
+
+
+
 
 const INVOICE_METADATA_KEY = "paylink-invoice-metadata";
 
@@ -306,11 +390,53 @@ async function refreshInvoiceHistory(): Promise<void> {
     historyBody.replaceChildren();
 
     try {
-        const invoices = await getMerchantInvoices(
-            readProvider,
-            config.payLinkAddress,
-            activeWallet.address,
-            config.payLinkDeploymentBlock,
+        const apiBaseUrl =
+            (import.meta.env.VITE_API_BASE_URL?.trim() || "")
+                .replace(/\/+$/, "");
+
+        const historyUrl = apiBaseUrl
+            ? `${apiBaseUrl}/api/invoices/history`
+            : "/api/invoices/history";
+
+        const response = await fetch(
+            `${historyUrl}?merchant=${encodeURIComponent(activeWallet.address)}`,
+            { cache: "no-store" },
+        );
+
+        const result = await response.json() as {
+            invoices?: Array<{
+                invoiceId: string;
+                invoice: {
+                    merchant: string;
+                    amount: string;
+                    expiry: string;
+                    detailsHash: string;
+                    status: number;
+                };
+                status: "Open" | "Paid" | "Cancelled" | "Expired";
+                blockNumber: number;
+                createdAt: number;
+                transactionHash: string;
+            }>;
+            error?: string;
+        };
+
+        if (!response.ok || !Array.isArray(result.invoices)) {
+            throw new Error(
+                result.error || "Could not load merchant invoice history.",
+            );
+        }
+
+        const invoices: InvoiceHistoryItem[] = result.invoices.map(
+            (item) => ({
+                ...item,
+                invoice: {
+                    ...item.invoice,
+                    amount: BigInt(item.invoice.amount),
+                    expiry: BigInt(item.invoice.expiry),
+                    status: item.invoice.status as InvoiceStatus,
+                },
+            }),
         );
 
         if (invoices.length === 0) {
@@ -318,6 +444,53 @@ async function refreshInvoiceHistory(): Promise<void> {
             return;
         }
 
+        const recipientsByInvoice = new Map<string, Set<string>>();
+        let recipientLookupAvailable = true;
+
+        try {
+            const apiBaseUrl =
+                (import.meta.env.VITE_API_BASE_URL?.trim() || "")
+                    .replace(/\/+$/, "");
+
+            const recipientsUrl = apiBaseUrl
+                ? `${apiBaseUrl}/api/inbox/recipients`
+                : "/api/inbox/recipients";
+
+            const response = await fetch(
+                `${recipientsUrl}?merchant=${encodeURIComponent(activeWallet.address)}`,
+                { cache: "no-store" },
+            );
+
+            const result = await response.json() as {
+                recipients?: Array<{
+                    invoiceId: string;
+                    recipient: string;
+                }>;
+                error?: string;
+            };
+
+            if (!response.ok || !Array.isArray(result.recipients)) {
+                throw new Error(
+                    result.error || "Could not load invoice recipients.",
+                );
+            }
+
+            for (const delivery of result.recipients) {
+                const invoiceKey = delivery.invoiceId.toLowerCase();
+
+                if (!recipientsByInvoice.has(invoiceKey)) {
+                    recipientsByInvoice.set(invoiceKey, new Set());
+                }
+
+                recipientsByInvoice
+                    .get(invoiceKey)!
+                    .add(getAddress(delivery.recipient));
+            }
+        } catch (error) {
+            recipientLookupAvailable = false;
+            console.warn("Unable to load invoice recipients:", error);
+        }
+        
         for (const item of invoices) {
             const row = document.createElement("tr");
 
@@ -362,7 +535,88 @@ async function refreshInvoiceHistory(): Promise<void> {
                 paymentPageCell.textContent = "Unavailable";
             }
 
+            const sendButton = document.createElement("button");
+            sendButton.type = "button";
+            sendButton.textContent = "Send invoice";
+            sendButton.disabled =
+                item.status !== "Open" ||
+                !metadata?.description;
+
+            if (!metadata?.description) {
+                sendButton.title =
+                    "Invoice description is unavailable on this device.";
+            } else if (item.status !== "Open") {
+                sendButton.title =
+                    "Only open invoices can be sent.";
+            }
+
+            sendButton.addEventListener("click", () => {
+                sendInvoiceId.textContent =
+                    `Invoice ID: ${item.invoiceId}`;
+
+                sendInvoiceAmount.textContent =
+                    `Amount: ${formatUnits(item.invoice.amount, tokenDecimals!)} ${tokenSymbol}`;
+
+                recipientWalletInput.value = "";
+                sendInvoiceStatus.textContent = "";
+                sendInvoiceSubmit.disabled = false;
+                sendInvoiceSubmit.textContent = "Send invoice";
+
+                selectedInvoiceForDelivery = {
+                    invoiceId: item.invoiceId,
+                    description: metadata!.description,
+                };
+
+                sendInvoiceDialog.showModal();
+            });
+
+            paymentPageCell.appendChild(
+                document.createElement("br"),
+            );
+            paymentPageCell.appendChild(sendButton);
+
             row.appendChild(paymentPageCell);
+
+            const recipientsCell = document.createElement("td");
+
+            if (!recipientLookupAvailable) {
+                recipientsCell.textContent = "Unavailable";
+            } else {
+                const recipients = recipientsByInvoice.get(
+                    item.invoiceId.toLowerCase(),
+                );
+
+                if (!recipients || recipients.size === 0) {
+                    recipientsCell.textContent = "Not sent";
+                } else {
+                    const recipientDetails =
+                        document.createElement("details");
+
+                    const recipientSummary =
+                        document.createElement("summary");
+
+                    recipientSummary.textContent =
+                        `${recipients.size} recipient${recipients.size === 1 ? "" : "s"}`;
+
+                    const recipientList =
+                        document.createElement("ul");
+
+                    for (const address of recipients) {
+                        const listItem =
+                            document.createElement("li");
+
+                        listItem.textContent = address;
+                        recipientList.appendChild(listItem);
+                    }
+
+                    recipientDetails.appendChild(recipientSummary);
+                    recipientDetails.appendChild(recipientList);
+                    recipientsCell.appendChild(recipientDetails);
+                }
+            }
+
+            row.appendChild(recipientsCell);
+
 ///
 
 
@@ -560,6 +814,87 @@ disconnectButton.addEventListener("click", () => {
     clearConnection("Disconnected from PayLink.");
 });
 
+sendInvoiceClose.addEventListener("click", () => {
+    sendInvoiceDialog.close();
+});
+
+sendInvoiceDialog.addEventListener("close", () => {
+    selectedInvoiceForDelivery = undefined;
+});
+
+sendInvoiceForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    if (!activeWallet) {
+        sendInvoiceStatus.textContent = "Connect your merchant wallet first.";
+        return;
+    }
+
+    if (!selectedInvoiceForDelivery) {
+        sendInvoiceStatus.textContent = "Select an invoice first.";
+        return;
+    }
+
+    const recipientValue = recipientWalletInput.value.trim();
+
+    if (!isAddress(recipientValue)) {
+        sendInvoiceStatus.textContent = "Enter a valid customer wallet address.";
+        return;
+    }
+
+    const recipient = getAddress(recipientValue);
+    const merchant = activeWallet.address;
+    const selectedInvoice = selectedInvoiceForDelivery;
+
+    sendInvoiceSubmit.disabled = true;
+    sendInvoiceSubmit.textContent = "Sending...";
+    sendInvoiceStatus.textContent = "Validating invoice and sending...";
+
+    try {
+        const apiBaseUrl =
+            (import.meta.env.VITE_API_BASE_URL?.trim() || "")
+                .replace(/\/+$/, "");
+        const sendUrl = apiBaseUrl
+            ? `${apiBaseUrl}/api/inbox/send`
+            : "/api/inbox/send";
+
+        const response = await fetch(sendUrl, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                merchant,
+                invoiceId: selectedInvoice.invoiceId,
+                recipient,
+                description: selectedInvoice.description,
+            }),
+        });
+
+        const result = await response.json() as {
+            error?: string;
+        };
+
+        if (!response.ok) {
+            throw new Error(result.error || "Could not send invoice.");
+        }
+
+        sendInvoiceStatus.textContent =
+            `Invoice sent successfully to ${recipient}.`;
+            await refreshInvoiceHistory();
+    } catch (error) {
+        sendInvoiceStatus.textContent =
+            error instanceof Error
+                ? error.message
+                : "Could not send invoice.";
+    } finally {
+        if (sendInvoiceDialog.open) {
+            sendInvoiceSubmit.disabled = false;
+            sendInvoiceSubmit.textContent = "Send invoice";
+        }
+    }
+});
+
 invoiceForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
@@ -654,6 +989,46 @@ invoiceForm.addEventListener("submit", async (event) => {
             throw new Error(
                 "Invoice was created, but read-back verification failed",
             );
+        }
+
+        const apiBaseUrl =
+            (import.meta.env.VITE_API_BASE_URL?.trim() || "")
+                .replace(/\/+$/, "");
+
+        const metadataUrl = apiBaseUrl
+            ? `${apiBaseUrl}/api/invoices/metadata`
+            : "/api/invoices/metadata";
+
+        try {
+            const metadataResponse = await fetch(metadataUrl, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                    merchant: merchant.address,
+                    invoiceId,
+                    description,
+                }),
+            });
+
+            if (!metadataResponse.ok) {
+                const result = await metadataResponse.json() as {
+                    error?: string;
+                };
+
+                throw new Error(
+                    result.error || "Metadata persistence failed",
+                );
+            }
+        } catch (metadataError) {
+            console.warn(
+                "Invoice metadata could not be saved to the server:",
+                metadataError,
+            );
+
+            invoiceStatus.textContent =
+                "Invoice verified. Warning: description could not be synced to the server; keeping a local copy.";
         }
 
         const customerUrl = new URL(

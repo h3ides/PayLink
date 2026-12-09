@@ -38,6 +38,8 @@ export default defineConfig(({ mode, command }) => {
                 JSON.stringify(env.TOKEN_DECIMALS?.trim() || "18"),
             "import.meta.env.VITE_API_BASE_URL":
                 JSON.stringify(env.VITE_API_BASE_URL?.trim() || ""),
+            "import.meta.env.VITE_GITHUB_REPO_URL":
+                JSON.stringify(required("VITE_GITHUB_REPO_URL")),
         },
 
         ...(command === "serve" && {

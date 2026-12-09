@@ -48,6 +48,18 @@ type CustomerMetadata = {
     description: string;
 };
 
+type InvoiceDelivery = {
+    merchant: string;
+    invoiceId: string;
+    recipient: string;
+    description: string;
+    amount: string;
+    tokenSymbol: string;
+    status: "Open" | "Paid" | "Cancelled" | "Expired";
+    expiry: string;
+    receivedAt: string;
+};
+
 const ERC20_ABI = [
     "function decimals() view returns (uint8)",
 ];
@@ -78,6 +90,9 @@ app.innerHTML = `
 
             <button id="history-tab" type="button">
                 Payment history
+            </button>
+            <button id="inbox-tab" type="button">
+                Inbox
             </button>
         </nav>
 
@@ -134,7 +149,31 @@ app.innerHTML = `
                 History covers the most recent 500 ${config.networkName} blocks.
             </p>
         </section>
+        <section id="inbox-section" hidden>
+            <h3>Your invoice inbox</h3>
 
+            <p id="inbox-status">
+                Connect your wallet to view received invoices.
+            </p>
+
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Sender</th>
+                            <th>Invoice ID</th>
+                            <th>Description</th>
+                            <th>Amount</th>
+                            <th>Received</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="inbox-body"></tbody>
+                </table>
+            </div>
+        </section>
         <hr />
 
         <p>
@@ -171,6 +210,11 @@ const historyTab =
         "#history-tab",
     )!;
 
+const inboxTab =
+    document.querySelector<HTMLButtonElement>(
+        "#inbox-tab",
+    )!;
+
 const linkSection =
     document.querySelector<HTMLElement>(
         "#link-section",
@@ -179,6 +223,11 @@ const linkSection =
 const historySection =
     document.querySelector<HTMLElement>(
         "#history-section",
+    )!;
+
+const inboxSection =
+    document.querySelector<HTMLElement>(
+        "#inbox-section",
     )!;
 
 const linkForm =
@@ -206,6 +255,16 @@ const historyBody =
         "#history-body",
     )!;
 
+const inboxStatus =
+    document.querySelector<HTMLParagraphElement>(
+        "#inbox-status",
+    )!;
+
+const inboxBody =
+    document.querySelector<HTMLTableSectionElement>(
+        "#inbox-body",
+    )!;
+
 let activeWallet:
     Awaited<ReturnType<typeof connectWallet>> | undefined;
 
@@ -213,17 +272,25 @@ let tokenDecimals: number | undefined;
 let tokenSymbol = config.tokenSymbol;
 let unsubscribe: (() => void) | undefined;
 
-function showTab(tab: "link" | "history"): void {
+function showTab(tab: "link" | "history" | "inbox"): void {
+    const showLink = tab === "link";
     const showHistory = tab === "history";
+    const showInbox = tab === "inbox";
 
-    linkSection.hidden = showHistory;
+    linkSection.hidden = !showLink;
     historySection.hidden = !showHistory;
+    inboxSection.hidden = !showInbox;
 
-    linkTab.disabled = !showHistory;
+    linkTab.disabled = showLink;
     historyTab.disabled = showHistory;
+    inboxTab.disabled = showInbox;
 
     if (showHistory && activeWallet) {
         void refreshCustomerHistory();
+    }
+
+    if (showInbox && activeWallet) {
+        void refreshCustomerInbox();
     }
 }
 
@@ -244,6 +311,9 @@ function clearWallet(message: string): void {
     historyBody.replaceChildren();
     historyStatus.textContent =
         "Connect your wallet to view your payments.";
+    inboxBody.replaceChildren();
+    inboxStatus.textContent =
+        "Connect your wallet to view received invoices.";
 }
 
 async function loadCustomerTokenMetadata() {
@@ -411,6 +481,125 @@ async function refreshCustomerHistory(): Promise<void> {
                 : "Unable to load payment history.";
     }
 }
+async function refreshCustomerInbox(): Promise<void> {
+    if (!activeWallet) {
+        inboxStatus.textContent =
+            "Connect your wallet to view received invoices.";
+        inboxBody.replaceChildren();
+        return;
+    }
+
+    inboxStatus.textContent = "Loading your invoice inbox...";
+    inboxBody.replaceChildren();
+
+    try {
+        const apiBaseUrl =
+            (import.meta.env.VITE_API_BASE_URL?.trim() || "")
+                .replace(/\/+$/, "");
+
+        const inboxUrl = apiBaseUrl
+            ? `${apiBaseUrl}/api/inbox`
+            : "/api/inbox";
+
+        const response = await fetch(
+            `${inboxUrl}?wallet=${encodeURIComponent(activeWallet.address)}`,
+            { cache: "no-store" },
+        );
+
+        const result = await response.json() as {
+            deliveries?: InvoiceDelivery[];
+            error?: string;
+        };
+
+        if (!response.ok) {
+            throw new Error(
+                result.error || "Unable to load your invoice inbox.",
+            );
+        }
+
+        const deliveries = result.deliveries ?? [];
+
+        if (!Array.isArray(deliveries)) {
+            throw new Error("Invalid invoice inbox response.");
+        }
+
+        if (deliveries.length === 0) {
+            inboxStatus.textContent = "No invoices received.";
+            return;
+        }
+
+        for (const delivery of deliveries) {
+            const row = document.createElement("tr");
+
+            appendCell(row, delivery.merchant);
+
+            appendCell(
+                row,
+                `${delivery.invoiceId.slice(0, 10)}...`,
+            );
+
+            appendCell(row, delivery.description);
+
+            appendCell(
+                row,
+                `${delivery.amount} ${delivery.tokenSymbol}`,
+            );
+
+            appendCell(
+                row,
+                new Date(delivery.receivedAt).toLocaleString(),
+            );
+
+            appendCell(row, delivery.status);
+
+            const actionCell = document.createElement("td");
+
+            if (delivery.status === "Open") {
+                const openLink = document.createElement("a");
+
+                openLink.textContent = "Open invoice";
+
+                const paymentUrl = new URL(
+                    "/pay",
+                    window.location.origin,
+                );
+
+                paymentUrl.searchParams.set(
+                    "merchant",
+                    delivery.merchant,
+                );
+
+                paymentUrl.searchParams.set(
+                    "invoiceId",
+                    delivery.invoiceId,
+                );
+
+                paymentUrl.searchParams.set(
+                    "details",
+                    delivery.description,
+                );
+
+                openLink.href =
+                    `${paymentUrl.pathname}${paymentUrl.search}`;
+
+                actionCell.appendChild(openLink);
+            } else {
+                actionCell.textContent = "Unavailable";
+            }
+
+            row.appendChild(actionCell);
+            inboxBody.appendChild(row);
+        }
+
+        inboxStatus.textContent =
+            `${deliveries.length} invoice(s) received.`;
+    } catch (error) {
+        inboxStatus.textContent =
+            error instanceof Error
+                ? error.message
+                : "Unable to load your invoice inbox.";
+    }
+}
 
 linkTab.addEventListener("click", () => {
     showTab("link");
@@ -419,7 +608,9 @@ linkTab.addEventListener("click", () => {
 historyTab.addEventListener("click", () => {
     showTab("history");
 });
-
+inboxTab.addEventListener("click", () => {
+    showTab("inbox");
+});
 linkForm.addEventListener("submit", (event) => {
     event.preventDefault();
 
@@ -522,6 +713,9 @@ connectButton.addEventListener("click", async () => {
 
         if (!historySection.hidden) {
             await refreshCustomerHistory();
+        }
+        if (!inboxSection.hidden) {
+            await refreshCustomerInbox();
         }
     } catch (error) {
         clearWallet(

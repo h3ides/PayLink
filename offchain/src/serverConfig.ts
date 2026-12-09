@@ -18,4 +18,5 @@ function requiredSecret(name: string): string {
 export const serverConfig = Object.freeze({
     ...createPublicConfig(process.env),
     relayerPrivateKey: requiredSecret("RELAYER_PRIVATE_KEY"),
+    databaseUrl: requiredSecret("DATABASE_URL_POOLED"),
 });

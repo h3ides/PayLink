@@ -227,6 +227,30 @@ tr:last-child td {
     letter-spacing: -0.04em;
 }
 
+.header-brand-group {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.github-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 11px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    color: var(--navy);
+    font-size: 0.9rem;
+    font-weight: 650;
+    transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.github-link:hover {
+    background: var(--surface);
+    border-color: var(--indigo);
+}
+
 .brand-mark {
     display: grid;
     width: 38px;
